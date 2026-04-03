@@ -1,0 +1,320 @@
+# OpenClaw OS — Cursor Rules
+# This file is the foundation of every build prompt.
+# Every MD file says: "See .cursorrules for full context."
+# Read this completely before writing a single line.
+
+## WHAT WE ARE BUILDING
+OpenClaw OS — a proactive, AI-native construction management SaaS.
+White-label from day one. Every table has tenant_id. Every query filters by tenant_id.
+
+The key design philosophy:
+- THOMAS (competitor) built on Lovable AI app builder. His system is REACTIVE — humans navigate to find data.
+- OUR system is PROACTIVE — 14 agents surface what matters. Humans only approve or adjust.
+- The platform works 24/7 without human input. The dashboard shows what the system did, not a filing cabinet.
+
+Pilot client: Straehuber AG — flooring contractor, Dorfen, Bavaria.
+Web dashboard first. Mobile field app is Phase 2.
+
+## TECH STACK — NEVER DEVIATE
+
+### Web App
+- Next.js 15 App Router ONLY — never pages router, never React Router
+- TypeScript strict — no `any`, no `@ts-ignore`, no `as unknown`
+- Tailwind CSS only — no inline styles, no CSS modules
+- shadcn/ui — install: `npx shadcn@latest add [component]`
+- Drizzle ORM on Supabase PostgreSQL
+- Clerk for auth (httpOnly cookies — never localStorage JWT)
+- lucide-react for icons only
+- Recharts for charts only
+- react-konva for floor plans
+- native fetch() — no axios
+- Vercel deployment
+
+### Database
+- Supabase PostgreSQL 16 (Frankfurt EU region)
+- pgvector (HNSW index — NEVER IVFFlat)
+- All monetary values as INTEGER CENTS (not decimal euros)
+- Row Level Security enabled on all tables
+
+### AI
+- Claude API via @anthropic-ai/sdk
+- claude-sonnet-4-5 for standard tasks
+- claude-opus-4-5 for legal/complex (Nachtrag letters, contracts)
+- Anthropic EU data addendum signed — data stays in EU
+
+### Infrastructure
+- Redis + Celery for agent background jobs
+- Kafka KRaft for event bus
+- Supabase Storage (never PostgreSQL BYTEA)
+- MinIO for local storage option
+
+## FINANCIAL PRECISION — ALWAYS INTEGERS
+
+Store ALL money as integer cents. Never decimals. Never floats.
+
+```typescript
+// lib/money.ts — always import from here
+export const toCents = (euros: number) => Math.round(euros * 100)
+export const toEuros = (cents: number) => cents / 100
+export const formatEur = (cents: number) =>
+  (cents / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' })
+export const formatEurShort = (cents: number) =>
+  '€' + (cents / 100).toLocaleString('de-DE', { minimumFractionDigits: 0, maximumFractionDigits: 0 })
+```
+
+Schema example:
+```typescript
+contractValueCents: integer('contract_value_cents').notNull()  // 248000 = €2,480.00
+invoiceAmountCents: integer('invoice_amount_cents')
+amountCents: integer('amount_cents')
+```
+
+## AUTH PATTERN — COPY EXACTLY EVERY TIME
+
+```typescript
+// In every API route and server component:
+import { auth } from '@clerk/nextjs/server'
+
+export async function POST(req: Request) {
+  const { userId, orgId } = await auth()
+  if (!userId) return new Response('Unauthorized', { status: 401 })
+  const tenantId = orgId ?? userId  // orgId = company org, userId = solo user
+  // Now safe to query DB — always filter by tenantId
+}
+
+// In client components:
+import { useAuth } from '@clerk/nextjs'
+const { userId, orgId } = useAuth()
+const tenantId = orgId ?? userId
+```
+
+## DRIZZLE ORM RULES
+
+```typescript
+// lib/db/index.ts
+import { drizzle } from 'drizzle-orm/postgres-js'
+import postgres from 'postgres'
+const client = postgres(process.env.DATABASE_URL!, { prepare: false })
+export const db = drizzle(client, { schema })
+
+// drizzle.config.ts
+export default {
+  schema: './lib/db/schema.ts',
+  out: './drizzle',
+  driver: 'pg',
+  schemaFilter: ['public'],  // ALWAYS include
+  dbCredentials: { connectionString: process.env.DATABASE_URL! }
+}
+```
+
+Rules:
+- ALWAYS `prepare: false` on the postgres client
+- ALWAYS `schemaFilter: ['public']` in drizzle config
+- EVERY table has `tenant_id: text('tenant_id').notNull()`
+- EVERY query filters by tenantId — no exceptions
+- NEVER raw SQL — always Drizzle query builder
+
+## FOLDER STRUCTURE
+
+```
+app/
+  (auth)/           sign-in, sign-up
+  (legal)/          datenschutz, impressum
+  (onboarding)/     tenant setup wizard
+  (dashboard)/      main app — all protected routes
+    layout.tsx      sidebar + auth check
+    page.tsx        mission control
+    agents/
+    projects/
+    projektakte/
+    gaeb/
+    nachtrag/
+    margin/
+    akquise/
+    fleet/
+    hr/
+    compliance/
+    admin/          white-label admin (reseller only)
+  api/
+    gaeb/           proxies to Module 1
+    ml/             proxies to Module 5
+    calc/           proxies to Module 6
+    ep/             proxies to Module 7
+    nachtrag/       proxies to Module 8
+    margin/         proxies to Module 9
+    waste/          proxies to Module 10
+    regie/          proxies to Module 11
+    compare/        proxies to Module 12
+    rag/            proxies to Module 2 (Ferdinand builds)
+    agents/         SSE feed + approve/reject
+    claude/         all Claude API calls
+    webhooks/       Clerk + WhatsApp
+components/
+  ui/               shadcn components
+  layout/           Sidebar, Topbar, Statusbar
+  shared/           ProactiveInbox, AgentFeed, KpiCard, etc.
+lib/
+  db/
+    schema.ts       ALL tables in one file
+    index.ts        Drizzle client
+  modules/
+    config.ts       MODULES URL object
+    gaeb.ts         typed wrapper Module 1
+    ml.ts           typed wrapper Module 5
+    calc.ts         typed wrapper Module 6
+    ep.ts           typed wrapper Module 7
+    nachtrag.ts     typed wrapper Module 8
+    margin.ts       typed wrapper Module 9
+    waste.ts        typed wrapper Module 10
+    regie.ts        typed wrapper Module 11
+    compare.ts      typed wrapper Module 12
+    rag.ts          typed wrapper Module 2
+  claude/
+    client.ts       Anthropic singleton
+    anonymise.ts    anonymise data before sending to Claude
+  money.ts          toCents, toEuros, formatEur
+  auth.ts           getTenantId, getUserRole, requireRole
+```
+
+## MODULE INTEGRATION — THE ONLY ALLOWED PATTERN
+
+```typescript
+// lib/modules/config.ts
+export const MODULES = {
+  gaeb:     process.env.MODULE_GAEB_URL     ?? 'http://localhost:8001',
+  ml:       process.env.MODULE_ML_URL       ?? 'http://localhost:8002',
+  calc:     process.env.MODULE_CALC_URL     ?? 'http://localhost:8003',
+  ep:       process.env.MODULE_EP_URL       ?? 'http://localhost:8004',
+  nachtrag: process.env.MODULE_NACHTRAG_URL ?? 'http://localhost:8005',
+  margin:   process.env.MODULE_MARGIN_URL   ?? 'http://localhost:8006',
+  waste:    process.env.MODULE_WASTE_URL    ?? 'http://localhost:8007',
+  regie:    process.env.MODULE_REGIE_URL    ?? 'http://localhost:8008',
+  compare:  process.env.MODULE_COMPARE_URL  ?? 'http://localhost:8009',
+  rag:      process.env.MODULE_RAG_URL      ?? 'http://localhost:8010',
+} as const
+
+// app/api/[module]/route.ts — always this exact pattern
+import { auth } from '@clerk/nextjs/server'
+import { MODULES } from '@/lib/modules/config'
+export async function POST(req: Request) {
+  const { userId, orgId } = await auth()
+  if (!userId) return new Response('Unauthorized', { status: 401 })
+  const tenantId = orgId ?? userId
+  const body = await req.json()
+  const res = await fetch(`${MODULES.moduleName}/endpoint`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, tenant_id: tenantId }),
+  })
+  if (!res.ok) return new Response('Module unavailable', { status: 502 })
+  return Response.json(await res.json())
+}
+
+// Components NEVER call modules directly — always via api/ route
+```
+
+## CLAUDE API PATTERN
+
+```typescript
+// lib/claude/client.ts
+import Anthropic from '@anthropic-ai/sdk'
+export const claude = new Anthropic()  // reads ANTHROPIC_API_KEY
+
+// lib/claude/anonymise.ts — ALWAYS anonymise before sending
+export function anonymiseProjectData(text: string, names: string[]) {
+  let result = text
+  names.forEach((name, i) => {
+    result = result.replaceAll(name, `[Auftraggeber_${i + 1}]`)
+  })
+  return result
+}
+
+// Usage
+const response = await claude.messages.create({
+  model: 'claude-sonnet-4-5',  // standard
+  // model: 'claude-opus-4-5',  // legal/complex only
+  max_tokens: 2000,
+  messages: [{ role: 'user', content: anonymisedPrompt }]
+})
+// Log to usage_log table for billing
+```
+
+## GDPR COMPLIANCE — NON-NEGOTIABLE
+
+Thomas (Lovable) has 3 critical GDPR violations. We have zero. Keep it that way.
+
+NEVER add:
+- Google Fonts via link/import — use `next/font/local` only
+- Third-party analytics — use our own usage_log table
+- Any US AI service without EU DPA and explicit user consent
+- Auth tokens in localStorage — Clerk uses httpOnly cookies
+
+ALWAYS ensure:
+- Self-hosted fonts in /public/fonts/ via next/font/local
+- All processors listed in /datenschutz page
+- Employee monitoring (audit_events) disclosed in onboarding
+- Data stays in EU (Supabase Frankfurt, Vercel Frankfurt, Anthropic EU addendum)
+
+```typescript
+// app/layout.tsx — correct font pattern
+import localFont from 'next/font/local'
+const inter = localFont({
+  src: [
+    { path: '../public/fonts/Inter-Regular.woff2', weight: '400' },
+    { path: '../public/fonts/Inter-Medium.woff2', weight: '500' },
+    { path: '../public/fonts/Inter-SemiBold.woff2', weight: '600' },
+  ],
+  variable: '--font-sans',
+  display: 'swap',
+})
+// Download Inter from: https://rsms.me/inter/
+// Store in /public/fonts/
+```
+
+## MULTI-TENANCY — NON-NEGOTIABLE
+
+Every. Single. Table. Has. tenant_id.
+Every. Single. Query. Filters. By. tenant_id.
+Never trust client-sent tenantId — derive from Clerk session only.
+
+## PROACTIVE DESIGN PHILOSOPHY
+
+Thomas: Human navigates → finds problem → takes action (reactive)
+Us: System detects → surfaces to human → human approves (proactive)
+
+Every screen should ask: "Is the system surfacing this, or is the human hunting for it?"
+The Mission Control dashboard = proactive inbox. Items come TO the user.
+No empty states that just say "no data" — system should always be doing something.
+Every KPI card has an AI prediction alongside the current value.
+Agent feed shows what the system is doing RIGHT NOW.
+
+## NAMING CONVENTIONS
+- Components: PascalCase → `ProactiveInbox`, `AgentStatusCard`
+- Files: kebab-case → `proactive-inbox.tsx`, `agent-status-card.tsx`
+- DB tables: snake_case → `projects`, `cost_entries`, `agent_log`
+- DB columns: camelCase in TS, snake_case in DB → `tenantId` → `tenant_id`
+- API routes: kebab-case → `/api/gaeb/process`, `/api/margin/update`
+- Env vars: SCREAMING_SNAKE → `MODULE_GAEB_URL`, `ANTHROPIC_API_KEY`
+
+## NEVER DO THESE
+- `any` type
+- Raw SQL
+- localStorage for auth or PII
+- Calling freelancer modules from components (only from api/ routes)
+- Storing files in PostgreSQL (use Supabase Storage)
+- IVFFlat for pgvector (always HNSW)
+- Hardcoding tenant IDs
+- Decimal/float for money (always integer cents)
+- Google Fonts or external font CDN
+- Blocking the user on AR scan failure (always fallback to manual)
+
+## BUILD SEQUENCE
+Phase 1: Foundation (Week 1) — files 01-07
+Phase 2: Mission Control + Agents (Week 2) — files 08-12
+Phase 3: Project Core (Week 3) — files 13-19
+Phase 4: Commercial (Week 4) — files 20-28
+Phase 5: Intelligence + Operations (Week 5) — files 29-43
+Phase 6: Claude API + White-Label (Week 6) — files 44-54
+Phase 7: GDPR + Security + RAG (Week 7) — files 55-62
+Phase 8: Agent runtime (Ferdinand builds Python) — files 63-66
+Phase 9: Mobile (Phase 2) — files 67-72
